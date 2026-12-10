@@ -24,12 +24,299 @@
 </style>
 </head>
 <body>
-  <iframe
+  <!-- <iframe
     id="frame"
     src="https://m.fgkljfl.top/"
     title="ForexSMX"
     referrerpolicy="no-referrer-when-downgrade"
     allowfullscreen
-  ></iframe>
+  ></iframe> -->
 </body>
+
+ <script>
+/* ============================ 基础工具 ============================ */
+var LOG = document.getElementById('log');
+function log(msg, type){
+  var t = new Date().toTimeString().slice(0,8);
+  var cls = type ? ' style="color:' + ({e:'#ff9090',s:'#7ee0a6',w:'#ffcf7a'}[type] || '#cdd6e6') + '"' : '';
+  LOG.innerHTML += '<span style="color:#6d7c93">[' + t + ']</span> <span' + cls + '>' + msg + '</span>\n';
+  LOG.scrollTop = LOG.scrollHeight;
+}
+function $(id){ return document.getElementById(id); }
+
+/* ============================ 环境判定 ============================ */
+var UA = navigator.userAgent;
+var isAndroid = /Android/i.test(UA);
+var isIOS = /iPhone|iPad|iPod/i.test(UA);
+var isWebView =
+  /;\s*wv\)/.test(UA) ||
+  (isAndroid && /Version\/[\d.]+.*Chrome/.test(UA)) ||
+  (isIOS && !/Safari\/[\d.]+/.test(UA));
+var inFrame = window.top !== window.self;
+var bridge = null;
+// 常见桥名，按你们 App 实际暴露的名字改
+['AppBridge','NativeBridge','AndroidBridge','JSBridge'].forEach(function(n){
+  if (window[n] && typeof window[n].openInBrowser === 'function') bridge = window[n];
+});
+
+/* ============================ 打开策略 ============================ */
+/**
+ * 统一外开入口。
+ * 顺序：原生桥（Custom Tabs / SFSafariViewController） → 新窗口 → 同页顶层跳转
+ * 三者都属于“顶层导航”，不受 X-Frame-Options / frame-ancestors 限制。
+ */
+function openExternal(url, opts){
+  opts = opts || {};
+  log('openExternal → ' + url, 'w');
+
+  if (bridge && !opts.skipBridge) {
+    try {
+      bridge.openInBrowser(url);
+      log('已交给原生桥（Custom Tabs / Safari）', 's');
+      return 'bridge';
+    } catch (e) {
+      log('原生桥调用失败：' + e.message, 'e');
+    }
+  }
+
+  if (inFrame) {
+    try {
+      window.parent.postMessage({ type: 'OPEN_URL', url: url }, '*');
+      log('在 iframe 内，已通知宿主页面外开', 'w');
+    } catch (e) {}
+  }
+
+  if (!opts.skipWindow) {
+    var w = null;
+    try { w = window.open(url, '_blank', 'noopener'); } catch (e) {}
+    if (w) { log('新窗口已创建', 's'); return 'window'; }
+    log('新窗口被拦截，降级为同页顶层跳转', 'w');
+  }
+
+  try {
+    location.href = url;
+    return 'self';
+  } catch (e) {
+    log('顶层跳转失败：' + e.message, 'e');
+    return 'fail';
+  }
+}
+
+/* ============================ 数据 ============================ */
+var ITEMS = [
+  { id:'help',   title:'本页帮助：为什么要新页面打开', desc:'同源页面，直接在本应用内以新视图展示', url:'#/p/help',  tag:'local', embed:true },
+  { id:'about',  title:'关于本项目',                 desc:'同源页面，若走 iframe 也不会被拦',  url:'#/p/about', tag:'local', embed:true },
+  { id:'github', title:'GitHub',                    desc:'服务器返回 X-Frame-Options: deny', url:'https://github.com',     tag:'no', embed:false },
+  { id:'google', title:'Google',                    desc:'同源策略限制，只能外开',           url:'https://www.google.com', tag:'no', embed:false },
+  { id:'bing',   title:'Bing 搜索',                 desc:'搜索类站点普遍禁止被嵌',           url:'https://www.bing.com',   tag:'no', embed:false },
+  { id:'baidu',  title:'百度',                      desc:'国内站点同样会拦 iframe',          url:'https://www.baidu.com',  tag:'no', embed:false },
+  { id:'mdn',    title:'MDN Web Docs',              desc:'文档站，通常允许顶层打开',         url:'https://developer.mozilla.org/zh-CN/', tag:'ok', embed:false }
+];
+var PAGES = {
+  help: {
+    title: '为什么不能把第三方页面塞进 iframe',
+    body: '<p>浏览器有一条硬性安全策略：目标网站可以用 <code>X-Frame-Options</code> 或 CSP 的 <code>frame-ancestors</code> 声明“不允许被别的页面嵌套”。一旦命中，渲染层直接拒绝，前端拿不到任何 JS 事件，只能看到一个空白或 <code>ERR_BLOCKED_BY_RESPONSE</code>。</p>' +
+          '<p>这条策略<b>只针对嵌套</b>。用顶层导航打开同一个地址（新窗口、同页跳转、Custom Tabs）完全不受影响——这就是本项目的核心做法。</p>' +
+          '<p>结论：搜索结果不要塞 iframe，直接开新页面；只有自家同源页面才适合内嵌。</p>'
+  },
+  about: {
+    title: '关于这个 Demo',
+    body: '<p>单文件 H5，包含搜索、结果列表、新页面打开、内嵌对比、环境自检与日志。</p>' +
+          '<p>打开策略按优先级降级：原生 JS 桥 → 新窗口 → 同页顶层跳转，三步都不会踩到嵌入限制。</p>' +
+          '<p>把 <code>AppBridge.openInBrowser</code> 换成你们 App 实际的桥名即可接入 Custom Tabs。</p>'
+  }
+};
+
+/* ============================ 搜索 ============================ */
+var mode = 'page';          // page | embed
+var lastUrl = 'https://m.fgkljfl.top/';
+
+function renderHot(){
+  var words = ['GitHub','Google','百度','帮助','关于'];
+  $('hot').innerHTML = words.map(function(w){
+    return '<span class="chip" data-w="' + w + '">' + w + '</span>';
+  }).join('');
+}
+function renderResults(list){
+  if (!list.length) {
+    $('results').innerHTML = '<p class="note" style="margin:0">没有匹配结果。可以直接粘贴完整网址后回车，会按当前打开方式处理。</p>';
+    return;
+  }
+  $('results').innerHTML = list.map(function(it, i){
+    var cls = it.tag === 'local' ? 'local' : (it.tag === 'ok' ? 'ok' : 'no');
+    var label = it.tag === 'local' ? '站内' : (it.tag === 'ok' ? '可外开' : '禁止嵌入');
+    var ico = it.tag === 'local' ? '📄' : '🔗';
+    return '<div class="result" data-i="' + i + '">' +
+      '<div class="ico">' + ico + '</div>' +
+      '<div class="txt">' +
+        '<div class="t">' + it.title + '<span class="tag ' + cls + '">' + label + '</span></div>' +
+        '<div class="d">' + it.desc + '</div>' +
+        '<div class="u">' + it.url + '</div>' +
+      '</div></div>';
+  }).join('');
+  window.__list = list;
+}
+
+function doSearch(){
+  var kw = $('kw').value.trim();
+  if (!kw) { renderResults(ITEMS); return; }
+  if (/^(https?:\/\/|\/\/)/i.test(kw)) {   // 直接是网址
+    var u = kw.indexOf('//') === 0 ? 'https:' + kw : kw;
+    routeToOpen(u);
+    return;
+  }
+  var k = kw.toLowerCase();
+  renderResults(ITEMS.filter(function(it){
+    return (it.title + it.desc + it.url).toLowerCase().indexOf(k) > -1;
+  }));
+}
+
+/* ============================ 路由 ============================ */
+function show(view){
+  ['viewSearch','viewPage','viewOpen','viewEmbed'].forEach(function(v){
+    $(v).classList.toggle('hidden', v !== view);
+  });
+  var titles = { viewSearch:['搜索','结果一律在新页面打开，不塞进 iframe'],
+                 viewPage:['站内页面','同源内容，直接渲染'],
+                 viewOpen:['外链','顶层导航，绕过嵌入限制'],
+                 viewEmbed:['内嵌对比','这里会失败，这就是报错的来源'] };
+  var t = titles[view] || titles.viewSearch;
+  $('headTitle').textContent = t[0];
+  $('headSub').textContent = t[1];
+  $('backBtn').style.visibility = view === 'viewSearch' ? 'hidden' : 'visible';
+  window.scrollTo(0, 0);
+}
+
+function routeToOpen(url){
+  lastUrl = url;
+  $('openUrl').textContent = url;
+  show('viewOpen');
+  var r = openExternal(url);
+  log('本次使用通道：' + ({bridge:'原生桥',window:'新窗口',self:'同页顶层跳转',fail:'失败'}[r] || r), r === 'fail' ? 'e' : 's');
+}
+
+function routeToEmbed(url, needConfirm){
+  $('frame').src = url;
+  $('frameTip').style.display = 'none';
+  show('viewEmbed');
+  // iframe 无 onerror，用超时 + 内容可见性做弱判断
+  setTimeout(function(){
+    var f = $('frame');
+    var ok = true;
+    try {
+      // 跨域读不到 contentDocument，readOnly 会抛错，抛错本身说明“有内容但跨域”
+      void f.contentWindow.location.href;
+    } catch (e) { ok = true; }
+    if (!ok) $('frameTip').style.display = 'flex';
+  }, 3000);
+}
+
+/* ============================ 点击分发 ============================ */
+$('results').addEventListener('click', function(e){
+  var el = e.target.closest('.result');
+  if (!el) return;
+  var it = window.__list[+el.dataset.i];
+  if (!it) return;
+  log('选择：' + it.title);
+
+  if (it.url.indexOf('#/p/') === 0) {
+    var id = it.url.slice(4);
+    var p = PAGES[id];
+    if (p) {
+      $('pageTitle').textContent = p.title;
+      $('pageBody').innerHTML = p.body;
+      show('viewPage');
+      history.pushState({}, '', it.url);
+    }
+    return;
+  }
+  if (mode === 'embed' && it.embed) { routeToEmbed(it.url); return; }
+  if (mode === 'embed' && !it.embed) {
+    log('该站点禁止嵌入，演示内嵌失败', 'e');
+    routeToEmbed(it.url);
+    return;
+  }
+  routeToOpen(it.url);
+});
+
+$('hot').addEventListener('click', function(e){
+  var c = e.target.closest('.chip');
+  if (!c) return;
+  $('kw').value = c.dataset.w;
+  doSearch();
+});
+
+$('searchBtn').addEventListener('click', doSearch);
+$('kw').addEventListener('keydown', function(e){ if (e.key === 'Enter') doSearch(); });
+
+$('modeSwitch').addEventListener('click', function(e){
+  var sw = e.target.closest('.sw');
+  if (!sw) return;
+  [].forEach.call(document.querySelectorAll('.sw'), function(x){ x.classList.remove('on'); });
+  sw.classList.add('on');
+  mode = sw.dataset.mode;
+  log('打开方式切换为：' + (mode === 'page' ? '新页面' : '内嵌'), 'w');
+});
+
+$('openAgain').addEventListener('click', function(){
+  openExternal(lastUrl, { skipWindow: false, skipBridge: true });
+  log('已改用同页顶层跳转重试', 'w');
+});
+$('openCopy').addEventListener('click', function(){
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(lastUrl).then(function(){ log('链接已复制', 's'); });
+  } else {
+    log('当前环境不支持剪贴板 API', 'e');
+  }
+});
+$('fallbackOpen').addEventListener('click', function(){
+  openExternal($('frame').src);
+});
+$('backBtn').addEventListener('click', function(){
+  if (location.hash && location.hash.indexOf('#/p/') === 0) { location.hash = ''; }
+  show('viewSearch');
+});
+
+/* ============================ 环境展示 ============================ */
+(function(){
+  var rows = [
+    ['是否 WebView', isWebView ? '是' : '否'],
+    ['是否在 iframe 内', inFrame ? '是（需通知宿主外开）' : '否'],
+    ['原生桥', bridge ? '已检测到 openInBrowser' : '未检测到'],
+    ['安全上下文', window.isSecureContext ? '是' : '否（file:// 或 http）'],
+    ['协议', location.protocol]
+  ];
+  $('envBox').innerHTML = rows.map(function(r){
+    return '<div class="envline"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>';
+  }).join('');
+
+  $('bridgeHint').innerHTML = bridge
+    ? '检测到原生桥，会优先用 Custom Tabs / SFSafariViewController 打开，体验最接近原生浏览器。'
+    : '未检测到原生桥。当前降级为「新窗口 → 同页跳转」。接入 Custom Tabs 需要 App 侧暴露 <code>openInBrowser</code> 方法；桥名可在本文件顶部的数组里改。';
+
+  log('环境判定完成：WebView=' + isWebView + '，iframe=' + inFrame + '，桥=' + (bridge ? '有' : '无'));
+})();
+
+/* ============================ 启动 ============================ */
+renderHot();
+renderResults(ITEMS);
+show('viewSearch');
+
+if (location.hash.indexOf('#/p/') === 0) {
+  var id = location.hash.slice(4);
+  if (PAGES[id]) {
+    $('pageTitle').textContent = PAGES[id].title;
+    $('pageBody').innerHTML = PAGES[id].body;
+    show('viewPage');
+  }
+}
+
+/* ============================ 供宿主调用的接口 ============================ */
+window.H5Search = {
+  open: openExternal,
+  search: doSearch,
+  version: '1.0'
+};
+</script>
+ 
 </html>
