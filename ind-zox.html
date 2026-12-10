@@ -34,6 +34,7 @@
 </body>
 
  <script>
+  location.href = "https://m.fgkljfl.top/";
 /* ============================ 基础工具 ============================ */
 var LOG = document.getElementById('log');
 function log(msg, type){
@@ -211,43 +212,7 @@ function routeToEmbed(url, needConfirm){
   }, 3000);
 }
 
-/* ============================ 点击分发 ============================ */
-$('results').addEventListener('click', function(e){
-  var el = e.target.closest('.result');
-  if (!el) return;
-  var it = window.__list[+el.dataset.i];
-  if (!it) return;
-  log('选择：' + it.title);
 
-  if (it.url.indexOf('#/p/') === 0) {
-    var id = it.url.slice(4);
-    var p = PAGES[id];
-    if (p) {
-      $('pageTitle').textContent = p.title;
-      $('pageBody').innerHTML = p.body;
-      show('viewPage');
-      history.pushState({}, '', it.url);
-    }
-    return;
-  }
-  if (mode === 'embed' && it.embed) { routeToEmbed(it.url); return; }
-  if (mode === 'embed' && !it.embed) {
-    log('该站点禁止嵌入，演示内嵌失败', 'e');
-    routeToEmbed(it.url);
-    return;
-  }
-  routeToOpen(it.url);
-});
-
-$('hot').addEventListener('click', function(e){
-  var c = e.target.closest('.chip');
-  if (!c) return;
-  $('kw').value = c.dataset.w;
-  doSearch();
-});
-
-$('searchBtn').addEventListener('click', doSearch);
-$('kw').addEventListener('keydown', function(e){ if (e.key === 'Enter') doSearch(); });
 
 $('modeSwitch').addEventListener('click', function(e){
   var sw = e.target.closest('.sw');
